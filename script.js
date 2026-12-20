@@ -1,10 +1,10 @@
 /* ============================================================================
  * 1142918FinalTerm - 寒霜峽谷九路圍棋 (3D Low-Poly Ice Valley 9x9 Go)
- * 包含：
- * 1. Web Audio API 程序化音效系統 + BGM 播放管理（左上獨立視角與音訊控制）
- * 2. 完整九路圍棋規則引擎（氣數、提子、禁自殺、打劫、中國規則計目）
- * 3. 高棋力 AI（MCTS 蒙地卡羅樹搜尋 + 戰術啟發權重 + 智慧模擬）
- * 4. Three.js 低面數 3D 冰雪山谷、PLAYER/BOSS 特寫運鏡、慢速推鏡與棋盤浮現、角色跳躍與終局大招
+ * 效能優化版：
+ * 1. Web Worker 背景執行緒 AI（含分時段非同步備援），徹底消除落子卡頓
+ * 2. 共用 3D 幾何體 / 材質快取與啟動著色器預編譯，保持穩定 60fps
+ * 3. Web Audio API 程序化音效系統 + BGM 管理（左上獨立視角與音訊控制）
+ * 4. 完整九路圍棋規則 + 高棋力 MCTS AI + PLAYER/BOSS 電影感運鏡與終局大招
  * ========================================================================== */
 
 (function () {
@@ -300,7 +300,7 @@
   }
 
   /* ==========================================================================
-   * 二、九路圍棋規則與高棋力 MCTS + 戰術 AI 引擎
+   * 二、九路圍棋規則與高棋力 MCTS + 戰術 AI 引擎（支援 Web Worker 與分時備援）
    * ======================================================================== */
   function boardToHash(board) {
     let s = "";
@@ -639,7 +639,7 @@
       return computeChineseScore(board).winner;
     }
 
-    chooseMove(board, color, koIdx, lastMove, moveCount, superkoSet, opponentPassed) {
+    prepareCandidates(board, color, koIdx, lastMove, moveCount, superkoSet, opponentPassed) {
       const candidates = [];
       for (let i = 0; i < TOTAL_CELLS; i++) {
         if (board[i] !== EMPTY || i === koIdx) continue;
@@ -652,7 +652,7 @@
         }
       }
 
-      if (candidates.length === 0) return -1;
+      if (candidates.length === 0) return { pass: true };
 
       candidates.sort((a, b) => b.prior - a.prior);
       if (opponentPassed) {
@@ -660,45 +660,17 @@
         const aiAhead = color === WHITE
           ? curScore.whiteScore > curScore.blackScore
           : curScore.blackScore > curScore.whiteScore;
-        if (aiAhead && candidates[0].prior < 25) return -1;
+        if (aiAhead && candidates[0].prior < 25) return { pass: true };
       }
 
       const topK = candidates.slice(0, Math.min(18, candidates.length));
-      const opp = color === BLACK ? WHITE : BLACK;
       const maxPrior = topK[0].prior;
       const minPrior = topK[topK.length - 1].prior;
       const priorSpan = Math.max(1, maxPrior - minPrior);
+      return { pass: false, topK, minPrior, priorSpan };
+    }
 
-      const startTime = performance.now();
-      const timeBudgetMs = 420;
-      const maxSims = 780;
-      let totalSims = 0;
-
-      while (totalSims < maxSims && performance.now() - startTime < timeBudgetMs) {
-        let bestNode = topK[0];
-        let bestUct = -Infinity;
-        const logTotal = Math.log(totalSims + 1);
-
-        for (let i = 0; i < topK.length; i++) {
-          const node = topK[i];
-          const normPrior = (node.prior - minPrior) / priorSpan;
-          const uct = node.visits === 0
-            ? 1000 + normPrior * 10
-            : (node.wins / node.visits)
-              + 0.72 * Math.sqrt(logTotal / node.visits)
-              + (0.55 * normPrior) / (node.visits * 0.18 + 1);
-          if (uct > bestUct) {
-            bestUct = uct;
-            bestNode = node;
-          }
-        }
-
-        const winner = this.simulatePlayout(bestNode.res.board, opp, bestNode.res.nextKo, bestNode.idx);
-        bestNode.visits++;
-        if (winner === color) bestNode.wins++;
-        totalSims++;
-      }
-
+    pickBestFromTopK(topK, minPrior, priorSpan, totalSims, moveCount) {
       let chosen = topK[0];
       let bestFinal = -Infinity;
       for (let i = 0; i < topK.length; i++) {
@@ -711,9 +683,121 @@
           chosen = node;
         }
       }
-
       if (moveCount > 55 && chosen.prior < -15 && chosen.res.captured.length === 0) return -1;
       return chosen.idx;
+    }
+
+    runSingleSim(topK, minPrior, priorSpan, totalSims, color, opp) {
+      let bestNode = topK[0];
+      let bestUct = -Infinity;
+      const logTotal = Math.log(totalSims + 1);
+
+      for (let i = 0; i < topK.length; i++) {
+        const node = topK[i];
+        const normPrior = (node.prior - minPrior) / priorSpan;
+        const uct = node.visits === 0
+          ? 1000 + normPrior * 10
+          : (node.wins / node.visits)
+            + 0.72 * Math.sqrt(logTotal / node.visits)
+            + (0.55 * normPrior) / (node.visits * 0.18 + 1);
+        if (uct > bestUct) {
+          bestUct = uct;
+          bestNode = node;
+        }
+      }
+
+      const winner = this.simulatePlayout(bestNode.res.board, opp, bestNode.res.nextKo, bestNode.idx);
+      bestNode.visits++;
+      if (winner === color) bestNode.wins++;
+    }
+
+    // 同步版本（供背景 Web Worker 滿速執行，不影響主畫面）
+    chooseMove(board, color, koIdx, lastMove, moveCount, superkoSet, opponentPassed) {
+      const prep = this.prepareCandidates(board, color, koIdx, lastMove, moveCount, superkoSet, opponentPassed);
+      if (prep.pass) return -1;
+
+      const { topK, minPrior, priorSpan } = prep;
+      const opp = color === BLACK ? WHITE : BLACK;
+      const startTime = performance.now();
+      const timeBudgetMs = 460;
+      const maxSims = 860;
+      let totalSims = 0;
+
+      while (totalSims < maxSims && performance.now() - startTime < timeBudgetMs) {
+        this.runSingleSim(topK, minPrior, priorSpan, totalSims, color, opp);
+        totalSims++;
+      }
+
+      return this.pickBestFromTopK(topK, minPrior, priorSpan, totalSims, moveCount);
+    }
+
+    // 分時段非同步備援版本（若環境不支援 Worker，每幀僅算 6ms 絕不卡頓）
+    chooseMoveAsync(board, color, koIdx, lastMove, moveCount, superkoSet, opponentPassed, shouldCancel, onDone) {
+      const prep = this.prepareCandidates(board, color, koIdx, lastMove, moveCount, superkoSet, opponentPassed);
+      if (prep.pass) {
+        onDone(-1);
+        return;
+      }
+
+      const { topK, minPrior, priorSpan } = prep;
+      const opp = color === BLACK ? WHITE : BLACK;
+      const maxSims = 680;
+      const overallStart = performance.now();
+      let totalSims = 0;
+
+      const step = () => {
+        if (shouldCancel()) return;
+        const sliceStart = performance.now();
+        while (totalSims < maxSims && performance.now() - sliceStart < 6) {
+          this.runSingleSim(topK, minPrior, priorSpan, totalSims, color, opp);
+          totalSims++;
+        }
+        if (totalSims >= maxSims || performance.now() - overallStart > 620) {
+          onDone(this.pickBestFromTopK(topK, minPrior, priorSpan, totalSims, moveCount));
+        } else {
+          requestAnimationFrame(step);
+        }
+      };
+
+      requestAnimationFrame(step);
+    }
+  }
+
+  // 建立內嵌式背景 Web Worker（零額外檔案、GitHub Pages 直接支援）
+  function createAIWorker() {
+    if (typeof Worker === "undefined" || typeof Blob === "undefined") return null;
+    try {
+      const workerCode = `
+        const BOARD_SIZE = ${BOARD_SIZE};
+        const TOTAL_CELLS = ${TOTAL_CELLS};
+        const EMPTY = ${EMPTY};
+        const BLACK = ${BLACK};
+        const WHITE = ${WHITE};
+        const KOMI = ${KOMI};
+        const NEIGHBORS = ${JSON.stringify(NEIGHBORS)};
+        const DIAGONALS = ${JSON.stringify(DIAGONALS)};
+        ${boardToHash.toString()}
+        ${getGroupAndLiberties.toString()}
+        ${tryPlayMove.toString()}
+        ${isTrueEye.toString()}
+        ${computeChineseScore.toString()}
+        ${StrongGoAI.toString()}
+        const ai = new StrongGoAI();
+        self.onmessage = function(e) {
+          const d = e.data;
+          const board = new Int8Array(d.board);
+          const superkoSet = new Set(d.superkoArr);
+          const moveIdx = ai.chooseMove(
+            board, d.color, d.koIdx, d.lastMove, d.moveCount, superkoSet, d.opponentPassed
+          );
+          self.postMessage({ requestId: d.requestId, moveIdx: moveIdx });
+        };
+      `;
+      const blob = new Blob([workerCode], { type: "application/javascript" });
+      const url = URL.createObjectURL(blob);
+      return new Worker(url);
+    } catch (e) {
+      return null;
     }
   }
 
@@ -756,12 +840,14 @@
       this.canInteract = false;
 
       this.initRenderer();
+      this.initSharedResources();
       this.initLights();
       this.buildSkyAndMountains();
       this.buildArenaAndProps();
       this.buildGoBoard();
       this.buildCharacters();
       this.buildSnowfall();
+      this.prewarmShaders();
       this.bindEvents();
       this.animate();
     }
@@ -787,6 +873,88 @@
       this.container.appendChild(this.renderer.domElement);
     }
 
+    // 預先建立共用棋子與粒子幾何/材質，避免對局中重複配置造成 GPU 掉幀
+    initSharedResources() {
+      this.shared = {
+        stoneBodyGeo: new THREE.CylinderGeometry(0.28, 0.38, 0.24, 6),
+        stoneCrestGeo: new THREE.OctahedronGeometry(0.14, 0),
+        particleGeo: new THREE.OctahedronGeometry(0.14, 0),
+        blackBodyMat: new THREE.MeshStandardMaterial({
+          color: 0x0b1220,
+          emissive: 0x07263d,
+          emissiveIntensity: 0.45,
+          flatShading: true,
+          roughness: 0.28,
+          metalness: 0.42
+        }),
+        whiteBodyMat: new THREE.MeshStandardMaterial({
+          color: 0xf4fbff,
+          emissive: 0x5d8aa8,
+          emissiveIntensity: 0.22,
+          flatShading: true,
+          roughness: 0.22,
+          metalness: 0.15
+        }),
+        ghostBodyMat: new THREE.MeshStandardMaterial({
+          color: 0x0b1220,
+          emissive: 0x07263d,
+          emissiveIntensity: 0.45,
+          flatShading: true,
+          roughness: 0.28,
+          metalness: 0.42,
+          transparent: true,
+          opacity: 0.48
+        }),
+        blackCrestMat: new THREE.MeshStandardMaterial({
+          color: 0x4ce3ff,
+          emissive: 0x0ea5e9,
+          emissiveIntensity: 0.85,
+          flatShading: true,
+          transparent: true,
+          opacity: 0.95
+        }),
+        whiteCrestMat: new THREE.MeshStandardMaterial({
+          color: 0xff5ca8,
+          emissive: 0xe11d48,
+          emissiveIntensity: 0.85,
+          flatShading: true,
+          transparent: true,
+          opacity: 0.95
+        }),
+        ghostCrestMat: new THREE.MeshStandardMaterial({
+          color: 0x4ce3ff,
+          emissive: 0x0ea5e9,
+          emissiveIntensity: 0.5,
+          flatShading: true,
+          transparent: true,
+          opacity: 0.55
+        }),
+        particleMats: new Map()
+      };
+    }
+
+    getParticleMaterial(colorHex) {
+      let mat = this.shared.particleMats.get(colorHex);
+      if (!mat) {
+        mat = new THREE.MeshBasicMaterial({ color: colorHex });
+        this.shared.particleMats.set(colorHex, mat);
+      }
+      return mat;
+    }
+
+    // 預編譯所有棋子與粒子著色器，防止首次落子出現微卡頓
+    prewarmShaders() {
+      const dummyB = this.createCrystalStone(BLACK);
+      const dummyW = this.createCrystalStone(WHITE);
+      const dummyP = new THREE.Mesh(this.shared.particleGeo, this.getParticleMaterial(0x4ce3ff));
+      dummyB.position.set(0, -100, 0);
+      dummyW.position.set(0, -100, 0);
+      dummyP.position.set(0, -100, 0);
+      this.scene.add(dummyB, dummyW, dummyP);
+      this.renderer.compile(this.scene, this.camera);
+      this.scene.remove(dummyB, dummyW, dummyP);
+    }
+
     initLights() {
       const hemi = new THREE.HemisphereLight(0xa5d8ff, 0x1b2940, 0.88);
       this.scene.add(hemi);
@@ -794,8 +962,8 @@
       const dirLight = new THREE.DirectionalLight(0xdbeafe, 1.08);
       dirLight.position.set(-16, 28, 18);
       dirLight.castShadow = true;
-      dirLight.shadow.mapSize.width = 2048;
-      dirLight.shadow.mapSize.height = 2048;
+      dirLight.shadow.mapSize.width = 1024;
+      dirLight.shadow.mapSize.height = 1024;
       dirLight.shadow.camera.near = 2;
       dirLight.shadow.camera.far = 90;
       const d = 18;
@@ -1166,22 +1334,15 @@
       this.scene.add(this.boardGroup);
     }
 
+    // 使用共用快取幾何與材質快速產生棋子
     createCrystalStone(color, isGhost = false) {
       const group = new THREE.Group();
       const isBlack = color === BLACK;
 
-      const bodyGeo = new THREE.CylinderGeometry(0.28, 0.38, 0.24, 6);
-      const bodyMat = new THREE.MeshStandardMaterial({
-        color: isBlack ? 0x0b1220 : 0xf4fbff,
-        emissive: isBlack ? 0x07263d : 0x5d8aa8,
-        emissiveIntensity: isBlack ? 0.45 : 0.22,
-        flatShading: true,
-        roughness: isBlack ? 0.28 : 0.22,
-        metalness: isBlack ? 0.42 : 0.15,
-        transparent: isGhost,
-        opacity: isGhost ? 0.48 : 1.0
-      });
-      const body = new THREE.Mesh(bodyGeo, bodyMat);
+      const bodyMat = isGhost
+        ? this.shared.ghostBodyMat
+        : (isBlack ? this.shared.blackBodyMat : this.shared.whiteBodyMat);
+      const body = new THREE.Mesh(this.shared.stoneBodyGeo, bodyMat);
       body.position.y = 0.12;
       if (!isGhost) {
         body.castShadow = true;
@@ -1189,16 +1350,10 @@
       }
       group.add(body);
 
-      const crestGeo = new THREE.OctahedronGeometry(0.14, 0);
-      const crestMat = new THREE.MeshStandardMaterial({
-        color: isBlack ? 0x4ce3ff : 0xff5ca8,
-        emissive: isBlack ? 0x0ea5e9 : 0xe11d48,
-        emissiveIntensity: isGhost ? 0.5 : 0.85,
-        flatShading: true,
-        transparent: isGhost,
-        opacity: isGhost ? 0.55 : 0.95
-      });
-      const crest = new THREE.Mesh(crestGeo, crestMat);
+      const crestMat = isGhost
+        ? this.shared.ghostCrestMat
+        : (isBlack ? this.shared.blackCrestMat : this.shared.whiteCrestMat);
+      const crest = new THREE.Mesh(this.shared.stoneCrestGeo, crestMat);
       crest.scale.set(1.0, 0.55, 1.0);
       crest.position.y = 0.25;
       group.add(crest);
@@ -1487,7 +1642,7 @@
         this.lookAtTarget.set(0, 0.7, 0);
       }, 4500));
 
-      // 步驟 3.5：經過 2 秒（4500 + 2000 = 6500）後，棋盤從中央石台浮現
+      // 步驟 3.5：經過 2 秒（6500ms）後，棋盤從中央石台浮現
       this.introTimers.push(setTimeout(() => {
         if (this.phase !== "intro") return;
         this.boardGroup.visible = true;
@@ -1583,7 +1738,11 @@
       }
       this.flyingAnimations.forEach((a) => {
         if (a.mesh && a.mesh.parent) a.mesh.parent.remove(a.mesh);
-        if (a.tether && a.tether.parent) a.tether.parent.remove(a.tether);
+        if (a.tether && a.tether.parent) {
+          a.tether.parent.remove(a.tether);
+          a.tether.geometry.dispose();
+          a.tether.material.dispose();
+        }
       });
       this.flyingAnimations = [];
       this.lastMoveRing.visible = false;
@@ -1752,9 +1911,10 @@
       }, 2400);
     }
 
+    // 使用快取幾何與材質產生粒子，完全零配置開銷
     spawnBurst(origin, colorHex, count, speed) {
-      const geo = new THREE.OctahedronGeometry(0.14, 0);
-      const mat = new THREE.MeshBasicMaterial({ color: colorHex });
+      const geo = this.shared.particleGeo;
+      const mat = this.getParticleMaterial(colorHex);
       for (let i = 0; i < count; i++) {
         const p = new THREE.Mesh(geo, mat);
         p.position.copy(origin);
@@ -1857,7 +2017,6 @@
         this.lookAtTarget.set(0, 1.6, -2);
       }
 
-      // 滑向中央石台時放慢運鏡速度（1.55），呈現流暢的電影感推鏡
       let lerpSpeed = 3.8;
       if (this.phase === "intro") {
         lerpSpeed = this.introStage === "board" ? 1.55 : 2.8;
@@ -1945,7 +2104,11 @@
 
           if (p >= 1) {
             if (a.mesh.parent) a.mesh.parent.remove(a.mesh);
-            if (a.tether && a.tether.parent) a.tether.parent.remove(a.tether);
+            if (a.tether && a.tether.parent) {
+              a.tether.parent.remove(a.tether);
+              a.tether.geometry.dispose();
+              a.tether.material.dispose();
+            }
             this.spawnBurst(a.end, a.color, 12, 3.2);
             this.flyingAnimations.splice(i, 1);
           }
@@ -2064,6 +2227,25 @@
     constructor() {
       this.sound = new SoundEngine();
       this.ai = new StrongGoAI();
+      this.aiWorker = createAIWorker();
+      this.aiRequestId = 0;
+      this.pendingAICallback = null;
+
+      if (this.aiWorker) {
+        this.aiWorker.onmessage = (e) => {
+          const { requestId, moveIdx } = e.data;
+          if (requestId === this.aiRequestId && this.pendingAICallback) {
+            const cb = this.pendingAICallback;
+            this.pendingAICallback = null;
+            cb(moveIdx);
+          }
+        };
+        this.aiWorker.onerror = () => {
+          // 若背景 Worker 發生異常，自動降級為分時段非同步運算
+          this.aiWorker = null;
+        };
+      }
+
       this.scene3D = new IceValleyScene(
         document.getElementById("canvas-container"),
         (idx) => this.handlePlayerMove(idx)
@@ -2114,7 +2296,13 @@
       this.bindUIEvents();
     }
 
+    cancelPendingAI() {
+      this.aiRequestId++;
+      this.pendingAICallback = null;
+    }
+
     resetGameState() {
+      this.cancelPendingAI();
       this.board = new Int8Array(TOTAL_CELLS);
       this.currentTurn = BLACK;
       this.playerCaptures = 0;
@@ -2200,7 +2388,6 @@
     }
 
     bindUIEvents() {
-      // 開始對決
       this.ui.btnStart.addEventListener("click", () => {
         this.sound.ensureContext();
         this.sound.playBGM();
@@ -2219,7 +2406,6 @@
         );
       });
 
-      // 結束按鈕
       this.ui.btnExit.addEventListener("click", () => {
         this.ui.startScreen.classList.remove("active");
         this.ui.exitScreen.classList.add("active");
@@ -2230,7 +2416,6 @@
         this.ui.startScreen.classList.add("active");
       });
 
-      // 虛手 (Pass)
       this.ui.btnPass.addEventListener("click", () => {
         if (this.isBusy || this.gameOver || this.currentTurn !== BLACK) return;
         this.saveSnapshot();
@@ -2246,11 +2431,10 @@
         } else {
           this.currentTurn = WHITE;
           this.updateHUD("玩家虛手，輪到寒霜魔王回應");
-          this.triggerAITurn(true);
+          this.triggerAITurn(true, false);
         }
       });
 
-      // 悔棋
       this.ui.btnUndo.addEventListener("click", () => {
         if (this.isBusy || this.gameOver || this.currentTurn !== BLACK || this.history.length === 0) return;
 
@@ -2277,13 +2461,11 @@
         this.showToast("已退回上一回合", 1400);
       });
 
-      // 認輸
       this.ui.btnResign.addEventListener("click", () => {
         if (this.isBusy || this.gameOver) return;
         this.finishGame(WHITE, "玩家選擇認輸", "寒霜魔王施放極寒暗焰終結戰場！");
       });
 
-      // 左上角獨立視角切換
       this.ui.btnCamera.addEventListener("click", () => {
         const mode = this.scene3D.toggleCameraMode();
         this.ui.btnCamera.textContent = mode === "tactical"
@@ -2291,7 +2473,6 @@
           : "視角：高空俯視";
       });
 
-      // 左上角音訊控制
       this.ui.btnBgmToggle.addEventListener("click", () => {
         const on = this.sound.toggleBGM();
         this.ui.btnBgmToggle.textContent = on ? "BGM：開" : "BGM：關";
@@ -2306,7 +2487,6 @@
         this.sound.setBGMVolume(parseFloat(e.target.value));
       });
 
-      // 終局按鈕：再來一局 / 回到大廳
       this.ui.btnPlayAgain.addEventListener("click", () => {
         this.ui.gameoverModal.classList.remove("active");
         this.resetGameState();
@@ -2349,72 +2529,100 @@
           ? `玩家漂亮提走魔王 ${res.captured.length} 子！`
           : "寒霜魔王正在推演應手"
       );
-      this.triggerAITurn(false);
+      this.triggerAITurn(false, res.captured.length > 0);
     }
 
-    triggerAITurn(playerJustPassed) {
+    // 平行在背景執行 AI，同時讓玩家的落子與提子動畫順暢播完，完全不掉幀
+    triggerAITurn(playerJustPassed, hadCapture) {
       this.isBusy = true;
       this.scene3D.canInteract = false;
       this.updateHUD();
 
-      setTimeout(() => {
-        if (this.gameOver) return;
+      const reqId = ++this.aiRequestId;
+      const startTime = performance.now();
+      const minAnimDelay = hadCapture ? 760 : 440;
 
-        const moveIdx = this.ai.chooseMove(
+      const commitAIMove = (moveIdx) => {
+        if (this.gameOver || reqId !== this.aiRequestId) return;
+        const waitMs = Math.max(0, minAnimDelay - (performance.now() - startTime));
+
+        setTimeout(() => {
+          if (this.gameOver || reqId !== this.aiRequestId) return;
+
+          if (moveIdx === -1) {
+            this.saveSnapshot();
+            this.consecutivePasses++;
+            this.koIdx = -1;
+            this.lastMove = -1;
+            this.moveCount++;
+            this.sound.playStonePlace(false);
+            this.showToast("寒霜魔王選擇虛手 (Pass)", 1800);
+
+            if (this.consecutivePasses >= 2) {
+              this.finishByScoring();
+              return;
+            }
+            this.currentTurn = BLACK;
+            this.isBusy = false;
+            this.scene3D.canInteract = true;
+            this.updateHUD("魔王虛手；若你亦虛手將立即結算");
+            return;
+          }
+
+          const res = tryPlayMove(this.board, moveIdx, WHITE, this.koIdx, this.superkoSet);
+          if (!res.legal) {
+            this.consecutivePasses++;
+            this.currentTurn = BLACK;
+            this.isBusy = false;
+            this.scene3D.canInteract = true;
+            this.updateHUD("寒霜魔王虛手，輪到玩家落子");
+            return;
+          }
+
+          this.saveSnapshot();
+          this.applyMoveResult(moveIdx, WHITE, res);
+
+          this.currentTurn = BLACK;
+          this.isBusy = false;
+          this.scene3D.canInteract = true;
+
+          const r = ((moveIdx / BOARD_SIZE) | 0) + 1;
+          const c = (moveIdx % BOARD_SIZE) + 1;
+          this.updateHUD(
+            res.captured.length > 0
+              ? `魔王落子 (${c},${r}) 並提走你 ${res.captured.length} 子！`
+              : `魔王落子於 (${c},${r})，輪到玩家反擊`
+          );
+        }, waitMs);
+      };
+
+      // 優先丟給背景 Web Worker 執行（零主執行緒負擔）
+      if (this.aiWorker) {
+        this.pendingAICallback = commitAIMove;
+        this.aiWorker.postMessage({
+          requestId: reqId,
+          board: Array.from(this.board),
+          color: WHITE,
+          koIdx: this.koIdx,
+          lastMove: this.lastMove,
+          moveCount: this.moveCount,
+          superkoArr: Array.from(this.superkoSet),
+          opponentPassed: playerJustPassed
+        });
+      } else {
+        // 備援：分時段非同步運算（每幀只用 6ms，同樣不卡畫面）
+        this.ai.chooseMoveAsync(
           this.board,
           WHITE,
           this.koIdx,
           this.lastMove,
           this.moveCount,
           this.superkoSet,
-          playerJustPassed
+          playerJustPassed,
+          () => this.gameOver || reqId !== this.aiRequestId,
+          commitAIMove
         );
-
-        if (moveIdx === -1) {
-          this.saveSnapshot();
-          this.consecutivePasses++;
-          this.koIdx = -1;
-          this.lastMove = -1;
-          this.moveCount++;
-          this.sound.playStonePlace(false);
-          this.showToast("寒霜魔王選擇虛手 (Pass)", 1800);
-
-          if (this.consecutivePasses >= 2) {
-            this.finishByScoring();
-            return;
-          }
-          this.currentTurn = BLACK;
-          this.isBusy = false;
-          this.scene3D.canInteract = true;
-          this.updateHUD("魔王虛手；若你亦虛手將立即結算");
-          return;
-        }
-
-        const res = tryPlayMove(this.board, moveIdx, WHITE, this.koIdx, this.superkoSet);
-        if (!res.legal) {
-          this.consecutivePasses++;
-          this.currentTurn = BLACK;
-          this.isBusy = false;
-          this.scene3D.canInteract = true;
-          this.updateHUD("寒霜魔王虛手，輪到玩家落子");
-          return;
-        }
-
-        this.saveSnapshot();
-        this.applyMoveResult(moveIdx, WHITE, res);
-
-        this.currentTurn = BLACK;
-        this.isBusy = false;
-        this.scene3D.canInteract = true;
-
-        const r = ((moveIdx / BOARD_SIZE) | 0) + 1;
-        const c = (moveIdx % BOARD_SIZE) + 1;
-        this.updateHUD(
-          res.captured.length > 0
-            ? `魔王落子 (${c},${r}) 並提走你 ${res.captured.length} 子！`
-            : `魔王落子於 (${c},${r})，輪到玩家反擊`
-        );
-      }, 420);
+      }
     }
 
     applyMoveResult(idx, color, res) {
@@ -2455,6 +2663,7 @@
     }
 
     finishGame(winnerColor, tagText, subtitle) {
+      this.cancelPendingAI();
       this.gameOver = true;
       this.isBusy = true;
       this.scene3D.canInteract = false;
