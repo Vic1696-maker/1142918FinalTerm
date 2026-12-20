@@ -1,0 +1,880 @@
+:root {
+  --slate-deep: #0b1829;
+  --slate-mid: #152b44;
+  --slate-light: #203d5e;
+  --frost-edge: rgba(174, 224, 255, 0.42);
+  --frost-bright: #9ce6ff;
+  --player-ice: #4ce3ff;
+  --player-ice-deep: #0284c7;
+  --boss-frost: #ff5ca8;
+  --boss-frost-deep: #be185d;
+  --undo-ice: #93c5fd;
+  --text-main: #f0f9ff;
+  --text-sub: #a9c7de;
+
+  /* 低面數斜切幾何裁切路徑 */
+  --chamfer-lg: polygon(18px 0, calc(100% - 18px) 0, 100% 18px, 100% calc(100% - 18px), calc(100% - 18px) 100%, 18px 100%, 0 calc(100% - 18px), 0 18px);
+  --chamfer-md: polygon(12px 0, calc(100% - 12px) 0, 100% 12px, 100% calc(100% - 12px), calc(100% - 12px) 100%, 12px 100%, 0 calc(100% - 12px), 0 12px);
+  --chamfer-sm: polygon(8px 0, calc(100% - 8px) 0, 100% 8px, 100% calc(100% - 8px), calc(100% - 8px) 100%, 8px 100%, 0 calc(100% - 8px), 0 8px);
+}
+
+* {
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+  user-select: none;
+}
+
+html, body {
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background: #0b1322;
+  color: var(--text-main);
+  font-family: "Noto Sans TC", "Microsoft JhengHei", "PingFang TC", system-ui, sans-serif;
+}
+
+#canvas-container {
+  position: fixed;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  z-index: 1;
+}
+
+/* ==========================================================================
+ * 覆蓋層與低面數斜切冰晶框架（起始畫面 / 結束畫面 / 結算視窗）
+ * ======================================================================== */
+.overlay-screen {
+  position: fixed;
+  inset: 0;
+  z-index: 25;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.6s ease;
+  background: radial-gradient(circle at center, rgba(11, 24, 42, 0.3) 0%, rgba(5, 11, 22, 0.78) 100%);
+}
+
+.overlay-screen.active {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.modal-backdrop {
+  background: radial-gradient(circle at center, rgba(10, 22, 38, 0.52) 0%, rgba(4, 10, 20, 0.86) 100%);
+  backdrop-filter: blur(5px);
+}
+
+.crystal-frame {
+  width: min(464px, 90vw);
+  padding: 2px;
+  clip-path: var(--chamfer-lg);
+  background: linear-gradient(145deg, rgba(186, 234, 255, 0.72), rgba(56, 189, 248, 0.25) 50%, rgba(186, 234, 255, 0.55));
+  filter: drop-shadow(0 20px 44px rgba(0, 0, 0, 0.68));
+  transform: translateY(14px);
+  transition: transform 0.55s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.overlay-screen.active .crystal-frame {
+  transform: translateY(0);
+}
+
+.crystal-inner {
+  padding: 38px 34px 32px;
+  text-align: center;
+  clip-path: var(--chamfer-lg);
+  background:
+    linear-gradient(135deg, rgba(186, 234, 255, 0.08) 0%, transparent 42%),
+    linear-gradient(315deg, rgba(56, 189, 248, 0.08) 0%, transparent 45%),
+    linear-gradient(168deg, rgba(18, 36, 58, 0.93), rgba(9, 19, 34, 0.96));
+  backdrop-filter: blur(14px);
+}
+
+.title-badge {
+  display: inline-block;
+  padding: 5px 16px;
+  margin-bottom: 14px;
+  font-size: 0.75rem;
+  font-weight: 700;
+  letter-spacing: 0.16em;
+  color: var(--frost-bright);
+  background: rgba(56, 189, 248, 0.14);
+  clip-path: var(--chamfer-sm);
+  border: 1px solid rgba(156, 230, 255, 0.35);
+}
+
+.game-title {
+  font-size: clamp(2.6rem, 6vw, 3.5rem);
+  font-weight: 800;
+  letter-spacing: 0.16em;
+  text-indent: 0.16em;
+  margin-bottom: 10px;
+  background: linear-gradient(180deg, #ffffff 10%, #cdeeff 56%, #57d5ff 100%);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  filter: drop-shadow(0 4px 16px rgba(56, 189, 248, 0.42));
+}
+
+.exit-title,
+.result-title {
+  font-size: 2rem;
+  font-weight: 800;
+  letter-spacing: 0.08em;
+  margin-bottom: 8px;
+  color: #f0f9ff;
+  text-shadow: 0 0 18px rgba(76, 227, 255, 0.4);
+}
+
+.game-subtitle,
+.result-subtitle {
+  color: var(--text-sub);
+  font-size: 0.96rem;
+  line-height: 1.5;
+  margin-bottom: 26px;
+}
+
+.menu-buttons,
+.result-buttons {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.result-buttons {
+  flex-direction: row;
+  margin-top: 22px;
+}
+
+.result-buttons .ice-btn {
+  flex: 1;
+}
+
+.title-footer {
+  margin-top: 24px;
+  font-size: 0.76rem;
+  letter-spacing: 0.08em;
+  color: rgba(169, 199, 222, 0.65);
+}
+
+/* 斜切冰晶主按鈕 */
+.ice-btn {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 14px 22px;
+  border: none;
+  clip-path: var(--chamfer-sm);
+  font-family: inherit;
+  font-size: 1rem;
+  font-weight: 800;
+  letter-spacing: 0.1em;
+  cursor: pointer;
+  transition: transform 0.16s ease, filter 0.2s ease, background 0.2s ease;
+}
+
+.ice-btn:hover:not(:disabled) {
+  transform: translateY(-2px);
+}
+
+.ice-btn-primary {
+  color: #051829;
+  background: linear-gradient(135deg, #dcf4ff 0%, #60d5ff 52%, #0ea5e9 100%);
+  filter: drop-shadow(0 6px 18px rgba(14, 165, 233, 0.35));
+}
+
+.ice-btn-primary:hover:not(:disabled) {
+  background: linear-gradient(135deg, #f0faff 0%, #83e2ff 52%, #38bdf8 100%);
+}
+
+.ice-btn-ghost {
+  color: var(--text-main);
+  background: rgba(174, 224, 255, 0.38);
+  padding: 1.5px;
+}
+
+.ice-btn-ghost::before {
+  content: "";
+  position: absolute;
+  inset: 1.5px;
+  clip-path: var(--chamfer-sm);
+  background: linear-gradient(160deg, rgba(22, 44, 68, 0.94), rgba(11, 24, 40, 0.96));
+  z-index: -1;
+}
+
+.ice-btn-ghost {
+  padding: 14px 22px;
+  z-index: 1;
+}
+
+.ice-btn-ghost:hover:not(:disabled)::before {
+  background: linear-gradient(160deg, rgba(35, 70, 105, 0.96), rgba(16, 36, 58, 0.98));
+}
+
+/* ==========================================================================
+ * 開場角色特寫下方標題（PLAYER / BOSS）
+ * ======================================================================== */
+.intro-banner {
+  position: fixed;
+  left: 50%;
+  bottom: 9vh;
+  transform: translate(-50%, 28px);
+  z-index: 18;
+  text-align: center;
+  padding: 18px 58px 22px;
+  clip-path: var(--chamfer-md);
+  background:
+    linear-gradient(135deg, rgba(186, 234, 255, 0.1) 0%, transparent 45%),
+    linear-gradient(180deg, rgba(10, 22, 38, 0.62), rgba(7, 15, 28, 0.92));
+  border-top: 2px solid var(--player-ice);
+  border-bottom: 2px solid rgba(76, 227, 255, 0.45);
+  filter: drop-shadow(0 12px 32px rgba(0, 0, 0, 0.65));
+  backdrop-filter: blur(10px);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.45s ease, transform 0.45s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.intro-banner.show {
+  opacity: 1;
+  transform: translate(-50%, 0);
+}
+
+.intro-banner.boss-mode {
+  border-top-color: var(--boss-frost);
+  border-bottom-color: rgba(255, 92, 168, 0.5);
+}
+
+.intro-line {
+  width: 64px;
+  height: 3px;
+  margin: 0 auto 8px;
+  background: var(--player-ice);
+  box-shadow: 0 0 12px var(--player-ice);
+}
+
+.intro-banner.boss-mode .intro-line {
+  background: var(--boss-frost);
+  box-shadow: 0 0 12px var(--boss-frost);
+}
+
+.intro-role-title {
+  font-size: clamp(2.8rem, 7vw, 4.4rem);
+  font-weight: 900;
+  letter-spacing: 0.24em;
+  text-indent: 0.24em;
+  line-height: 1.05;
+  color: #ecfeff;
+  text-shadow: 0 0 24px rgba(76, 227, 255, 0.8), 0 4px 12px rgba(0, 0, 0, 0.85);
+}
+
+.intro-banner.boss-mode .intro-role-title {
+  color: #fff1f7;
+  text-shadow: 0 0 26px rgba(255, 92, 168, 0.85), 0 4px 12px rgba(0, 0, 0, 0.88);
+}
+
+.intro-role-sub {
+  margin-top: 6px;
+  font-size: 0.95rem;
+  font-weight: 600;
+  letter-spacing: 0.16em;
+  color: #bae6fd;
+}
+
+.intro-banner.boss-mode .intro-role-sub {
+  color: #fbcfe8;
+}
+
+/* ==========================================================================
+ * 左上角：獨立視角控制塊 + 低面數冰晶音訊控制塊
+ * ======================================================================== */
+.top-left-controls {
+  position: fixed;
+  top: 20px;
+  left: 20px;
+  z-index: 16;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 10px;
+  opacity: 0;
+  transform: translateY(-18px);
+  pointer-events: none;
+  transition: opacity 0.55s ease, transform 0.6s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.top-left-controls.visible {
+  opacity: 1;
+  transform: translateY(0);
+  pointer-events: auto;
+}
+
+/* 斜切冰晶外框容器 */
+.tl-pod {
+  position: relative;
+  padding: 1.5px;
+  clip-path: var(--chamfer-sm);
+  background: linear-gradient(135deg, rgba(186, 234, 255, 0.65), rgba(56, 189, 248, 0.28) 55%, rgba(186, 234, 255, 0.5));
+  filter: drop-shadow(0 8px 18px rgba(4, 12, 24, 0.55));
+}
+
+.tl-camera-pod {
+  background: linear-gradient(135deg, rgba(132, 232, 255, 0.9), rgba(14, 165, 233, 0.45));
+}
+
+.tl-audio-pod {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.tl-audio-pod::before {
+  content: "";
+  position: absolute;
+  inset: 1.5px;
+  clip-path: var(--chamfer-sm);
+  background:
+    linear-gradient(135deg, rgba(186, 234, 255, 0.1) 0%, transparent 45%),
+    linear-gradient(165deg, rgba(19, 38, 60, 0.88), rgba(10, 21, 36, 0.93));
+  backdrop-filter: blur(12px);
+  z-index: 0;
+}
+
+.tl-audio-pod > * {
+  position: relative;
+  z-index: 1;
+}
+
+.tl-audio-pod {
+  padding: 11px 13px;
+}
+
+.tl-audio-btns {
+  display: flex;
+  gap: 8px;
+}
+
+.tl-btn {
+  position: relative;
+  padding: 8px 14px;
+  border: none;
+  clip-path: var(--chamfer-sm);
+  background: linear-gradient(155deg, rgba(28, 55, 84, 0.92), rgba(14, 30, 49, 0.95));
+  color: #e6f5ff;
+  font-family: inherit;
+  font-size: 0.83rem;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  cursor: pointer;
+  transition: background 0.18s ease, color 0.18s ease, transform 0.14s ease;
+}
+
+.tl-btn:hover {
+  background: linear-gradient(155deg, rgba(46, 94, 138, 0.96), rgba(22, 52, 82, 0.98));
+  color: #ffffff;
+}
+
+/* 獨立的視角切換按鈕 */
+.tl-btn-camera {
+  padding: 10px 18px;
+  font-size: 0.88rem;
+  color: #dff7ff;
+  background:
+    linear-gradient(135deg, rgba(140, 230, 255, 0.22) 0%, transparent 48%),
+    linear-gradient(160deg, rgba(20, 52, 82, 0.94), rgba(10, 27, 46, 0.96));
+}
+
+.tl-btn-camera:hover {
+  background:
+    linear-gradient(135deg, rgba(140, 230, 255, 0.34) 0%, transparent 48%),
+    linear-gradient(160deg, rgba(28, 72, 112, 0.98), rgba(14, 38, 64, 0.98));
+}
+
+.tl-volume-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 0 2px;
+}
+
+.tl-vol-label {
+  font-size: 0.76rem;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  color: var(--text-sub);
+  white-space: nowrap;
+}
+
+/* 低面數菱形冰晶音量滑桿 */
+.tl-volume-row input[type="range"] {
+  -webkit-appearance: none;
+  appearance: none;
+  flex: 1;
+  min-width: 122px;
+  height: 5px;
+  background: linear-gradient(90deg, rgba(76, 227, 255, 0.55), rgba(186, 230, 253, 0.2));
+  outline: none;
+  cursor: pointer;
+}
+
+.tl-volume-row input[type="range"]::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 13px;
+  height: 13px;
+  background: #bdf0ff;
+  border: 1.5px solid #0ea5e9;
+  transform: rotate(45deg);
+  cursor: pointer;
+  box-shadow: 0 0 8px rgba(76, 227, 255, 0.8);
+}
+
+.tl-volume-row input[type="range"]::-moz-range-thumb {
+  width: 13px;
+  height: 13px;
+  border-radius: 0;
+  background: #bdf0ff;
+  border: 1.5px solid #0ea5e9;
+  transform: rotate(45deg);
+  cursor: pointer;
+}
+
+/* ==========================================================================
+ * 正上方正中央戰報橫幅（對決開始 / 提子 / 虛手）
+ * ======================================================================== */
+.toast-banner {
+  position: fixed;
+  top: 22px;
+  left: 50%;
+  transform: translate(-50%, -18px);
+  z-index: 22;
+  padding: 11px 30px;
+  clip-path: var(--chamfer-sm);
+  font-size: 0.98rem;
+  font-weight: 800;
+  letter-spacing: 0.1em;
+  color: #f0faff;
+  background:
+    linear-gradient(135deg, rgba(160, 232, 255, 0.16) 0%, transparent 45%),
+    linear-gradient(160deg, rgba(18, 42, 68, 0.94), rgba(10, 24, 42, 0.96));
+  border-top: 1.5px solid rgba(132, 232, 255, 0.78);
+  border-bottom: 1.5px solid rgba(56, 189, 248, 0.55);
+  filter: drop-shadow(0 10px 24px rgba(0, 0, 0, 0.52));
+  opacity: 0;
+  pointer-events: none;
+  white-space: nowrap;
+  transition: opacity 0.3s ease, transform 0.3s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.toast-banner.show {
+  opacity: 1;
+  transform: translate(-50%, 0);
+}
+
+/* ==========================================================================
+ * 右側低面數冰雪晶石戰術面板
+ * ======================================================================== */
+.hud-panel {
+  position: fixed;
+  top: 20px;
+  right: 20px;
+  bottom: 20px;
+  width: min(392px, 90vw);
+  z-index: 14;
+  padding: 2px;
+  clip-path: var(--chamfer-lg);
+  background: linear-gradient(155deg, rgba(190, 235, 255, 0.62), rgba(56, 189, 248, 0.2) 48%, rgba(174, 224, 255, 0.48));
+  filter: drop-shadow(0 20px 44px rgba(3, 10, 22, 0.65));
+  transform: translateX(calc(100% + 44px));
+  opacity: 0;
+  transition: transform 0.75s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.6s ease;
+}
+
+.hud-panel.visible {
+  transform: translateX(0);
+  opacity: 1;
+}
+
+.hud-panel-inner {
+  width: 100%;
+  height: 100%;
+  clip-path: var(--chamfer-lg);
+  padding: 26px 22px;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 18px;
+  overflow-y: auto;
+  /* 低面數幾何寒霜切面光影底紋 */
+  background:
+    linear-gradient(128deg, rgba(186, 234, 255, 0.09) 0%, rgba(186, 234, 255, 0.02) 34%, transparent 34.5%),
+    linear-gradient(308deg, rgba(56, 189, 248, 0.08) 0%, transparent 40%),
+    linear-gradient(172deg, rgba(17, 34, 54, 0.91), rgba(9, 19, 34, 0.95));
+  backdrop-filter: blur(14px);
+}
+
+/* 雙方角色大卡片（外包 drop-shadow 以呈現斜切高光外框） */
+.score-cards {
+  display: flex;
+  flex-direction: column;
+  gap: 15px;
+}
+
+.fighter-card-wrap {
+  transition: transform 0.25s ease, filter 0.3s ease, opacity 0.3s ease;
+}
+
+.fighter-card-wrap:not(.active-turn) {
+  opacity: 0.72;
+}
+
+.fighter-card-wrap.player-wrap.active-turn {
+  filter: drop-shadow(0 0 14px rgba(76, 227, 255, 0.42));
+  transform: scale(1.015);
+}
+
+.fighter-card-wrap.boss-wrap.active-turn {
+  filter: drop-shadow(0 0 14px rgba(255, 92, 168, 0.42));
+  transform: scale(1.015);
+}
+
+.fighter-card {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 15px;
+  padding: 20px 18px;
+  clip-path: var(--chamfer-md);
+  background: linear-gradient(140deg, rgba(162, 206, 235, 0.32), rgba(74, 114, 148, 0.2));
+  transition: background 0.3s ease;
+}
+
+.fighter-card::before {
+  content: "";
+  position: absolute;
+  inset: 2px;
+  clip-path: var(--chamfer-md);
+  background:
+    linear-gradient(135deg, rgba(190, 234, 255, 0.06) 0%, transparent 45%),
+    linear-gradient(165deg, rgba(16, 31, 50, 0.92), rgba(9, 19, 33, 0.96));
+  z-index: 0;
+  transition: background 0.3s ease;
+}
+
+.fighter-card > * {
+  position: relative;
+  z-index: 1;
+}
+
+/* 輪到玩家：亮起寒冰藍切面高光外框 */
+.player-wrap.active-turn .player-card {
+  background: linear-gradient(135deg, #aef2ff 0%, #38bdf8 50%, #7be6ff 100%);
+}
+
+.player-wrap.active-turn .player-card::before {
+  background:
+    linear-gradient(128deg, rgba(76, 227, 255, 0.16) 0%, transparent 46%),
+    linear-gradient(160deg, rgba(15, 48, 74, 0.94), rgba(9, 24, 42, 0.97));
+}
+
+/* 輪到魔王：亮起寒霜緋紅切面高光外框 */
+.boss-wrap.active-turn .boss-card {
+  background: linear-gradient(135deg, #ffc2e0 0%, #ff4d9a 50%, #fb7185 100%);
+}
+
+.boss-wrap.active-turn .boss-card::before {
+  background:
+    linear-gradient(128deg, rgba(255, 92, 168, 0.16) 0%, transparent 46%),
+    linear-gradient(160deg, rgba(58, 20, 48, 0.92), rgba(16, 18, 36, 0.97));
+}
+
+/* 六邊形晶石棋子容器 */
+.stone-emblem {
+  width: 56px;
+  height: 56px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.hex-stone-svg {
+  width: 54px;
+  height: 54px;
+  display: block;
+}
+
+.player-card .hex-stone-svg {
+  filter: drop-shadow(0 0 10px rgba(76, 227, 255, 0.45));
+}
+
+.boss-card .hex-stone-svg {
+  filter: drop-shadow(0 0 10px rgba(255, 92, 168, 0.42));
+}
+
+.fighter-info {
+  flex: 1;
+  min-width: 0;
+}
+
+.fighter-name {
+  font-size: 1.32rem;
+  font-weight: 800;
+  letter-spacing: 0.06em;
+  line-height: 1.2;
+}
+
+.player-card .fighter-name {
+  color: #6be8ff;
+  text-shadow: 0 0 12px rgba(76, 227, 255, 0.35);
+}
+
+.boss-card .fighter-name {
+  color: #ff7ab8;
+  text-shadow: 0 0 12px rgba(255, 92, 168, 0.35);
+}
+
+.fighter-role {
+  font-size: 0.82rem;
+  color: var(--text-sub);
+  margin-top: 5px;
+  letter-spacing: 0.03em;
+}
+
+.capture-divider {
+  width: 1.5px;
+  height: 40px;
+  background: linear-gradient(180deg, transparent, rgba(169, 214, 245, 0.42), transparent);
+  flex-shrink: 0;
+}
+
+.capture-box {
+  text-align: center;
+  min-width: 52px;
+}
+
+.capture-label {
+  display: block;
+  font-size: 0.72rem;
+  letter-spacing: 0.08em;
+  color: var(--text-sub);
+  margin-bottom: 3px;
+}
+
+.capture-value {
+  display: block;
+  font-size: 2.1rem;
+  font-weight: 900;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+  color: var(--player-ice);
+  text-shadow: 0 0 14px rgba(76, 227, 255, 0.55);
+}
+
+.boss-card .capture-value {
+  color: var(--boss-frost);
+  text-shadow: 0 0 14px rgba(255, 92, 168, 0.55);
+}
+
+/* 中央戰況狀態框（斜切冰岩內凹質感） */
+.status-box {
+  padding: 1.5px;
+  clip-path: var(--chamfer-md);
+  background: linear-gradient(135deg, rgba(168, 222, 255, 0.42), rgba(56, 189, 248, 0.18), rgba(168, 222, 255, 0.34));
+}
+
+.status-box-inner {
+  padding: 22px 16px;
+  clip-path: var(--chamfer-md);
+  text-align: center;
+  background:
+    linear-gradient(145deg, rgba(12, 27, 46, 0.94), rgba(8, 17, 30, 0.97));
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 8px;
+  min-height: 98px;
+}
+
+.status-main {
+  font-size: 1.04rem;
+  font-weight: 800;
+  letter-spacing: 0.05em;
+  color: #f0f9ff;
+}
+
+.status-sub {
+  font-size: 0.85rem;
+  line-height: 1.45;
+  color: var(--text-sub);
+}
+
+/* 下方三顆滿版斜切操作按鈕（無符號圖示） */
+.action-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 13px;
+}
+
+.stack-btn {
+  position: relative;
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 15px 20px;
+  border: none;
+  clip-path: var(--chamfer-sm);
+  font-family: inherit;
+  font-size: 1.02rem;
+  font-weight: 800;
+  letter-spacing: 0.1em;
+  cursor: pointer;
+  transition: transform 0.16s ease, filter 0.2s ease, opacity 0.2s ease;
+}
+
+.stack-btn::before {
+  content: "";
+  position: absolute;
+  inset: 1.8px;
+  clip-path: var(--chamfer-sm);
+  background:
+    linear-gradient(135deg, rgba(186, 234, 255, 0.08) 0%, transparent 45%),
+    linear-gradient(165deg, rgba(16, 33, 54, 0.94), rgba(9, 20, 35, 0.97));
+  z-index: 0;
+  transition: background 0.2s ease;
+}
+
+.stack-label {
+  position: relative;
+  z-index: 1;
+}
+
+.stack-btn:hover:not(:disabled) {
+  transform: translateY(-2px);
+}
+
+.stack-btn:active:not(:disabled) {
+  transform: translateY(0);
+}
+
+/* 虛手：寒冰青外框 */
+.stack-btn-pass {
+  color: #dff8ff;
+  background: linear-gradient(135deg, #a8f0ff, #38bdf8 55%, #7dd3fc);
+  filter: drop-shadow(0 0 8px rgba(56, 189, 248, 0.24));
+}
+
+.stack-btn-pass:hover:not(:disabled)::before {
+  background: linear-gradient(160deg, rgba(22, 68, 102, 0.95), rgba(11, 36, 58, 0.98));
+}
+
+/* 悔棋：霜霧銀藍外框 */
+.stack-btn-undo {
+  color: #e6f2ff;
+  background: linear-gradient(135deg, #c7e2ff, #60a5fa 55%, #a5b4fc);
+  filter: drop-shadow(0 0 8px rgba(96, 165, 250, 0.24));
+}
+
+.stack-btn-undo:hover:not(:disabled)::before {
+  background: linear-gradient(160deg, rgba(35, 56, 94, 0.95), rgba(18, 30, 56, 0.98));
+}
+
+/* 認輸：寒霜赤紅外框 */
+.stack-btn-resign {
+  color: #ffe6f1;
+  background: linear-gradient(135deg, #ffb3d6, #f43f8e 55%, #fb7185);
+  filter: drop-shadow(0 0 8px rgba(244, 63, 142, 0.25));
+}
+
+.stack-btn-resign:hover:not(:disabled)::before {
+  background: linear-gradient(160deg, rgba(84, 24, 52, 0.95), rgba(44, 14, 32, 0.98));
+}
+
+.stack-btn:disabled {
+  color: #678099;
+  background: rgba(116, 144, 172, 0.32);
+  filter: none;
+  cursor: not-allowed;
+}
+
+.stack-btn:disabled::before {
+  background: rgba(12, 24, 38, 0.92);
+}
+
+/* ==========================================================================
+ * 終局結算卡片數據（已移除明細框）
+ * ======================================================================== */
+.result-stats {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 14px;
+  margin-bottom: 6px;
+}
+
+.stat-box {
+  padding: 16px 12px;
+  clip-path: var(--chamfer-sm);
+  background:
+    linear-gradient(145deg, rgba(76, 227, 255, 0.12), rgba(12, 28, 48, 0.88));
+  border-top: 1.5px solid rgba(125, 222, 255, 0.45);
+}
+
+.boss-stat-box {
+  background:
+    linear-gradient(145deg, rgba(255, 92, 168, 0.12), rgba(20, 22, 42, 0.88));
+  border-top-color: rgba(255, 116, 183, 0.45);
+}
+
+.stat-label {
+  display: block;
+  font-size: 0.84rem;
+  color: var(--text-sub);
+  margin-bottom: 6px;
+  letter-spacing: 0.06em;
+}
+
+.stat-number {
+  font-size: 2.2rem;
+  font-weight: 900;
+  color: var(--player-ice);
+  text-shadow: 0 0 14px rgba(76, 227, 255, 0.45);
+}
+
+.stat-number.boss-num {
+  color: var(--boss-frost);
+  text-shadow: 0 0 14px rgba(255, 92, 168, 0.45);
+}
+
+/* 窄螢幕適配 */
+@media (max-width: 900px) {
+  .hud-panel {
+    top: auto;
+    left: 12px;
+    right: 12px;
+    bottom: 12px;
+    width: auto;
+    max-height: 46vh;
+    transform: translateY(calc(100% + 24px));
+  }
+  .hud-panel.visible {
+    transform: translateY(0);
+  }
+  .hud-panel-inner {
+    padding: 16px;
+    gap: 12px;
+  }
+  .fighter-card {
+    padding: 12px 14px;
+  }
+  .stack-btn {
+    padding: 11px 14px;
+  }
+  .toast-banner {
+    top: 118px;
+  }
+}

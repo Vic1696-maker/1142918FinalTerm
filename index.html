@@ -1,0 +1,204 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>1142918FinalTerm</title>
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <!-- 3D 冰雪山谷渲染容器 -->
+  <div id="canvas-container"></div>
+
+  <!-- 起始畫面 -->
+  <div id="start-screen" class="overlay-screen active">
+    <div class="crystal-frame title-card">
+      <div class="crystal-inner">
+        <div class="title-badge">ICE VALLEY ARENA · 9×9 GO</div>
+        <h1 class="game-title">九路圍棋</h1>
+        <p class="game-subtitle">寒霜峽谷對決 · 玩家 vs 寒霜魔王</p>
+        <div class="menu-buttons">
+          <button id="btn-start" class="ice-btn ice-btn-primary">開始對決</button>
+          <button id="btn-exit" class="ice-btn ice-btn-ghost">結束遊戲</button>
+        </div>
+        <div class="title-footer">1142918FinalTerm </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 結束畫面 -->
+  <div id="exit-screen" class="overlay-screen">
+    <div class="crystal-frame title-card exit-card">
+      <div class="crystal-inner">
+        <div class="title-badge">FAREWELL</div>
+        <h2 class="exit-title">已離開寒霜峽谷</h2>
+        <p class="game-subtitle">感謝遊玩九路圍棋，冰谷戰場隨時恭候再次挑戰。</p>
+        <div class="menu-buttons">
+          <button id="btn-return-from-exit" class="ice-btn ice-btn-primary">返回標題畫面</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 開場角色特寫字幕（PLAYER / BOSS） -->
+  <div id="intro-banner" class="intro-banner" aria-live="polite">
+    <div class="intro-line"></div>
+    <div id="intro-role-title" class="intro-role-title">PLAYER</div>
+    <div id="intro-role-sub" class="intro-role-sub">冰原騎士 · 黑曜霜晶先手</div>
+  </div>
+
+  <!-- 左上角：獨立視角控制塊 + 音訊控制塊 -->
+  <div id="top-left-controls" class="top-left-controls">
+    <!-- 獨立視角切換模組 -->
+    <div class="tl-pod tl-camera-pod">
+      <button id="btn-camera" class="tl-btn tl-btn-camera">視角：3D 峽谷</button>
+    </div>
+
+    <!-- 獨立音訊模組（僅保留 BGM 開關、音效開關與音量條） -->
+    <div class="tl-pod tl-audio-pod">
+      <div class="tl-audio-btns">
+        <button id="btn-bgm-toggle" class="tl-btn">BGM：開</button>
+        <button id="btn-sfx-toggle" class="tl-btn">音效：開</button>
+      </div>
+      <div class="tl-volume-row">
+        <span class="tl-vol-label">BGM 音量</span>
+        <input type="range" id="bgm-volume" min="0" max="1" step="0.05" value="0.35" />
+      </div>
+    </div>
+  </div>
+
+  <!-- 正上方正中央戰況提示橫幅 -->
+  <div id="toast-banner" class="toast-banner" aria-live="polite"></div>
+
+  <!-- 右側低面數冰晶戰術面板 -->
+  <aside id="hud-panel" class="hud-panel">
+    <div class="hud-panel-inner">
+      <!-- 雙方角色卡片（六邊形晶石棋子，輪到誰即亮框框住該格） -->
+      <div class="score-cards">
+        <div id="player-card-wrap" class="fighter-card-wrap player-wrap active-turn">
+          <div id="player-card" class="fighter-card player-card">
+            <div class="stone-emblem" aria-hidden="true">
+              <svg viewBox="0 0 64 64" class="hex-stone-svg">
+                <!-- 外圈六邊形多面切面（黑曜霜晶） -->
+                <polygon points="32,3 57,17.5 47,23.5 32,15" fill="#234563" />
+                <polygon points="57,17.5 57,46.5 47,40.5 47,23.5" fill="#13293f" />
+                <polygon points="57,46.5 32,61 32,49 47,40.5" fill="#091524" />
+                <polygon points="32,61 7,46.5 17,40.5 32,49" fill="#0d1d30" />
+                <polygon points="7,46.5 7,17.5 17,23.5 17,40.5" fill="#1b3652" />
+                <polygon points="7,17.5 32,3 32,15 17,23.5" fill="#2e5678" />
+                <!-- 頂部六邊形平面 -->
+                <polygon points="32,15 47,23.5 47,40.5 32,49 17,40.5 17,23.5" fill="#101f33" />
+                <!-- 外框霜邊 -->
+                <polygon points="32,3 57,17.5 57,46.5 32,61 7,46.5 7,17.5" fill="none" stroke="#5ce1ff" stroke-width="2" />
+                <!-- 中央冰藍晶核 -->
+                <polygon points="32,20 42,32 32,32" fill="#8ef0ff" />
+                <polygon points="32,20 22,32 32,32" fill="#38bdf8" />
+                <polygon points="22,32 32,44 32,32" fill="#0284c7" />
+                <polygon points="42,32 32,44 32,32" fill="#0ea5e9" />
+              </svg>
+            </div>
+            <div class="fighter-info">
+              <div class="fighter-name">玩家</div>
+              <div class="fighter-role">黑曜霜晶 · 先手</div>
+            </div>
+            <div class="capture-divider"></div>
+            <div class="capture-box">
+              <span class="capture-label">提子</span>
+              <span id="player-captures" class="capture-value">0</span>
+            </div>
+          </div>
+        </div>
+
+        <div id="boss-card-wrap" class="fighter-card-wrap boss-wrap">
+          <div id="boss-card" class="fighter-card boss-card">
+            <div class="stone-emblem" aria-hidden="true">
+              <svg viewBox="0 0 64 64" class="hex-stone-svg">
+                <!-- 外圈六邊形多面切面（寒玉冰晶） -->
+                <polygon points="32,3 57,17.5 47,23.5 32,15" fill="#ffffff" />
+                <polygon points="57,17.5 57,46.5 47,40.5 47,23.5" fill="#d4ebfa" />
+                <polygon points="57,46.5 32,61 32,49 47,40.5" fill="#9bc2df" />
+                <polygon points="32,61 7,46.5 17,40.5 32,49" fill="#b4d5ee" />
+                <polygon points="7,46.5 7,17.5 17,23.5 17,40.5" fill="#e5f4ff" />
+                <polygon points="7,17.5 32,3 32,15 17,23.5" fill="#f7fcff" />
+                <!-- 頂部六邊形平面 -->
+                <polygon points="32,15 47,23.5 47,40.5 32,49 17,40.5 17,23.5" fill="#ebf6ff" />
+                <!-- 外框霜邊 -->
+                <polygon points="32,3 57,17.5 57,46.5 32,61 7,46.5 7,17.5" fill="none" stroke="#ff74b7" stroke-width="2" />
+                <!-- 中央緋紅晶核 -->
+                <polygon points="32,20 42,32 32,32" fill="#ffa3cf" />
+                <polygon points="32,20 22,32 32,32" fill="#ff5ca8" />
+                <polygon points="22,32 32,44 32,32" fill="#db2777" />
+                <polygon points="42,32 32,44 32,32" fill="#f43f8e" />
+              </svg>
+            </div>
+            <div class="fighter-info">
+              <div class="fighter-name">寒霜魔王</div>
+              <div class="fighter-role">寒玉冰晶 · 後手</div>
+            </div>
+            <div class="capture-divider"></div>
+            <div class="capture-box">
+              <span class="capture-label">提子</span>
+              <span id="boss-captures" class="capture-value">0</span>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- 中央戰況狀態框 -->
+      <div id="status-box" class="status-box">
+        <div class="status-box-inner">
+          <div id="status-main" class="status-main">輪到玩家落子（請點擊交叉點）</div>
+          <div id="status-sub" class="status-sub">第 0 手 · 冰谷對決開始</div>
+        </div>
+      </div>
+
+      <!-- 下方三顆滿版冰晶斜切操作按鈕（無符號圖示） -->
+      <div class="action-stack">
+        <button id="btn-pass" class="stack-btn stack-btn-pass">
+          <span class="stack-label">虛手 (Pass)</span>
+        </button>
+        <button id="btn-undo" class="stack-btn stack-btn-undo" disabled>
+          <span class="stack-label">悔棋</span>
+        </button>
+        <button id="btn-resign" class="stack-btn stack-btn-resign">
+          <span class="stack-label">認輸</span>
+        </button>
+      </div>
+    </div>
+  </aside>
+
+  <!-- 終局結算視窗（已移除底部明細文字框） -->
+  <div id="gameover-modal" class="overlay-screen modal-backdrop">
+    <div class="crystal-frame result-card">
+      <div class="crystal-inner">
+        <div id="winner-tag" class="title-badge">BATTLE FINISHED</div>
+        <h2 id="winner-title" class="result-title">冰原騎士勝利！</h2>
+        <p id="winner-subtitle" class="result-subtitle">以凌厲冰霜必殺技擊潰寒霜魔王</p>
+
+        <div class="result-stats">
+          <div class="stat-box">
+            <span class="stat-label">玩家提子數</span>
+            <span id="end-player-captures" class="stat-number">0</span>
+          </div>
+          <div class="stat-box boss-stat-box">
+            <span class="stat-label">魔王提子數</span>
+            <span id="end-boss-captures" class="stat-number boss-num">0</span>
+          </div>
+        </div>
+
+        <div class="result-buttons">
+          <button id="btn-play-again" class="ice-btn ice-btn-primary">再來一局</button>
+          <button id="btn-back-lobby" class="ice-btn ice-btn-ghost">回到大廳</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 預載同資料夾背景音樂（若無檔案則靜默略過） -->
+  <audio id="bgm-audio" src="bgm.mp3" loop preload="auto"></audio>
+
+  <!-- Three.js r128 標準 CDN -->
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+  <script src="script.js"></script>
+</body>
+</html>
